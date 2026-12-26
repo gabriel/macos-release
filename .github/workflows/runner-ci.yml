@@ -1,0 +1,92 @@
+name: Mac mini CI
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: Trusted caller repository, e.g. example/notes
+        type: string
+        required: true
+      app:
+        description: App name for the job and build cache
+        type: string
+        required: true
+      actor:
+        description: Trusted GitHub login (defaults to the repository owner)
+        type: string
+      snapshots:
+        description: Optional artifact name and subdirectory of dist containing test window PNGs
+        type: string
+
+permissions:
+  contents: read
+
+# Replace stale queued runs, but let the active job restore the Debug app.
+concurrency:
+  group: macos-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: Build and test ${{ inputs.app }}
+    # External PRs get a hosted build. The separate job-start hook on the
+    # Mac mini enforces the trust policy even if a PR edits its workflow.
+    runs-on: >-
+      ${{ fromJSON(
+        github.repository == inputs.repository &&
+        github.actor == (inputs.actor || github.repository_owner) &&
+        ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) ||
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == (inputs.actor || github.repository_owner))) &&
+        format('["self-hosted", "macOS", "ARM64", "runner-ci", "{0}-isolated-account"]', github.event.repository.name) ||
+        '["macos-26"]') }}
+    timeout-minutes: 120
+    steps:
+      - name: Check the runner-ci graphical login and prepare build storage
+        if: runner.environment == 'self-hosted'
+        env:
+          APP: ${{ inputs.app }}
+          SNAPSHOTS: ${{ inputs.snapshots }}
+        run: |
+          test "$(id -un)" = runner-ci
+          [[ "$APP" =~ ^[a-zA-Z0-9][a-zA-Z0-9._\ -]*$ ]]
+          [[ -z "$SNAPSHOTS" || "$SNAPSHOTS" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          swift -e '
+            import CoreGraphics
+            import Foundation
+            let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+            guard session?[kCGSessionLoginDoneKey as String] as? Bool == true else {
+              fatalError("Sign in as runner-ci and run the LaunchAgent in its GUI session.")
+            }
+          '
+          cargo_home="${BUILDS_ROOT:-$HOME/Builds}/Machine/$APP/ci/cargo-home"
+          mkdir -p "$cargo_home" "$HOME/Library/Caches"
+          echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: 2026.8.8
+          cache: ${{ runner.environment != 'self-hosted' }}
+      - name: Build the app and compile its tests
+        env:
+          MACOS_RELEASE_RUNNER: ${{ runner.environment }}
+        run: mise ci-build
+      - name: Run macOS app tests
+        id: gui
+        if: runner.environment == 'self-hosted'
+        # Lock the login session before taking any app-specific build locks.
+        run: /usr/bin/lockf -k "$HOME/Library/Caches/runner-mac-mini-session.lock" mise ci-test
+      - name: Save test windows
+        if: >-
+          ${{ !cancelled() && inputs.snapshots != '' &&
+              (steps.gui.outcome == 'success' || steps.gui.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.snapshots }}
+          path: dist/${{ inputs.snapshots }}/*.png
+          if-no-files-found: ${{ steps.gui.outcome == 'success' && 'error' || 'ignore' }}
+          retention-days: 7

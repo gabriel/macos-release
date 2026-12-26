@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release a macOS app from its checkout using the local release.toml."""
+"""Test, launch or release a macOS app from its checkout using the local release.toml."""
 
 import argparse
 import plistlib
@@ -12,6 +12,8 @@ sys.dont_write_bytecode = True
 
 from apple import keychain, sign_sparkle
 from debug import debug_identity
+import debug_app
+import runner_ci
 import github_release as github
 from project import Project, require
 from rolling import RollingRelease
@@ -33,14 +35,22 @@ def main():
     commands.add_parser("keychain").add_argument("arguments", nargs="+")
     commands.add_parser("archive").add_argument("edition", choices=["webkit", "chromium", "beta"])
     commands.add_parser("appcast").add_argument("channel", choices=["beta", "staging", "release"])
+    runner_ci.add_commands(commands)
+    debug_app.add_commands(commands)
     args = parser.parse_args()
     if args.action == "keychain":
         return keychain(*args.arguments)
     if args.action == "sign-sparkle":
         return sign_sparkle(args.app, args.options)
-    if args.action == "debug-identity":
+    if args.action in ("debug-identity", "debug-app", "test"):
+        # Debugging and CI do not require a distribution identity or a feed.
         with open("release.toml", "rb") as file:
-            return print(debug_identity(tomllib.load(file)["prefix"]))
+            settings = tomllib.load(file)
+        if args.action == "test":
+            return runner_ci.test(settings["repo"], args)
+        if args.action == "debug-app":
+            return debug_app.execute(settings, args)
+        return print(debug_identity(settings["prefix"]))
     project = Project.load()
     if args.action == "distribution-env":
         version = project.env("VERSION") or project.base_version()

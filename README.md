@@ -1,17 +1,27 @@
 # macos-release
 
-Shared macOS release commands for [Hancho](https://github.com/gabriel/hancho)
+Shared macOS app testing and release commands for [Hancho](https://github.com/gabriel/hancho)
 and [Fritz](https://github.com/gabriel/fritz). The app owns compilation, bundle
 contents, entitlements, artwork and the website. This tool owns release selection,
 Apple and Sparkle credential checks, notarization, DMGs, feed generation,
 publication to GitHub Releases and Cloudflare R2, and live verification.
 
+## Run and test on a Mac mini
+
+Use the [runner-ci setup guide](docs/runner-ci.md) to give another app a
+repository-scoped runner, a reusable GitHub Actions workflow and a
+`macos-release test` command. The command joins or starts CI for the pushed
+commit and verifies that the GUI tests ran. Apps share the Mac mini’s
+graphical session lock. The optional `debug-app` commands coordinate a stable
+signed launch path across worktrees. These features work without release
+credentials or a publishing configuration.
+
 ## Use from a checkout
 
 Pin this repository by full commit and archive SHA-256 using mise's HTTP backend.
 Set `MACOS_RELEASE_ROOT` to the extracted directory and run
-`"$MACOS_RELEASE_ROOT/macos-release"` in the **app checkout**, under its build
-lock. Use Python 3.12, macOS with Xcode, GitHub CLI, Node/npm and a locked
+`"$MACOS_RELEASE_ROOT/macos-release"` in the **app checkout**. Hold the app’s build
+lock for packaging and release commands. Start remote tests outside that lock. Use Python 3.12, macOS with Xcode, GitHub CLI, Node/npm and a locked
 `website/` project with Wrangler. The shared tool installs hash-pinned DMG build
 dependencies into a separate virtual environment. Never run a moving branch
 with access to release credentials.
