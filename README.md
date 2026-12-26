@@ -21,7 +21,8 @@ credentials or a publishing configuration.
 Pin this repository by full commit and archive SHA-256 using mise's HTTP backend.
 Set `MACOS_RELEASE_ROOT` to the extracted directory and run
 `"$MACOS_RELEASE_ROOT/macos-release"` in the **app checkout**. Hold the app’s build
-lock for packaging and release commands. Start remote tests outside that lock. Use Python 3.12, macOS with Xcode, GitHub CLI, Node/npm and a locked
+lock for packaging and release commands. Start remote tests outside that lock.
+Use Python 3.12, macOS with Xcode, GitHub CLI, Node/npm and a locked
 `website/` project with Wrangler. The shared tool installs hash-pinned DMG build
 dependencies into a separate virtual environment. Never run a moving branch
 with access to release credentials.

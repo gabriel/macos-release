@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -73,3 +74,16 @@ class DebugSessionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("PadDataID", result.stderr)
         self.assertFalse(self.app.exists())
+
+    def test_cli_only_needs_app_settings_and_preserves_command_arguments_and_status(self):
+        root = self.app.parent.parent
+        cli = Path(__file__).resolve().parents[1] / "macos-release"
+        (root / "release.toml").write_text('name = "Sketch Pad"\nprefix = "PAD"\nbundle_id = "org.example.Sketch"\n')
+        path = root / "Library/Developer/Sketch Pad/Debug/Sketch Pad.app"
+        command = 'test -d "$1/Contents/PlugIns" && test "$2" = "-test argument" && exit 23'
+        result = subprocess.run([sys.executable, cli, "debug-app", "--bundle-id", BUNDLE_ID, "test", self.host,
+                                 "/bin/sh", "-c", command, "sh", path, "-test argument"],
+                                env=dict(os.environ, HOME=str(root)), cwd=root,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertFalse(path.exists())
