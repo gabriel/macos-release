@@ -1,0 +1,35 @@
+name: Prepare the Mac mini
+description: Check the runner-ci login and provide a shared GUI session lock
+inputs:
+  app:
+    description: Optional app name for a persistent Cargo home under the build root
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Verify the graphical login and select Apple Git
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+      run: |
+        if [[ "$(/usr/bin/id -un)" != runner-ci ]]; then
+          echo "Run this job as runner-ci on the Mac mini." >&2
+          exit 1
+        fi
+        /usr/bin/swift -e '
+          import CoreGraphics
+          import Foundation
+          let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+          guard session?[kCGSessionLoginDoneKey as String] as? Bool == true else {
+            fatalError("Sign in as runner-ci and run the LaunchAgent in its GUI session.")
+          }
+        '
+        # Select Apple Git before checkout. Later tool setup can add its own pins.
+        echo /usr/bin >> "$GITHUB_PATH"
+        echo "$GITHUB_ACTION_PATH/bin" >> "$GITHUB_PATH"
+        if [[ -n "$APP" ]]; then
+          [[ "$APP" =~ ^[a-zA-Z0-9][a-zA-Z0-9._\ -]*$ ]]
+          cargo_home="${BUILDS_ROOT:-$HOME/Builds}/Machine/$APP/ci/cargo-home"
+          mkdir -p "$cargo_home"
+          echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
+        fi
