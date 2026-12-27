@@ -22,12 +22,24 @@ def api(repo, path, *args):
 
 def find_or_dispatch(repo, workflow, branch, head):
     path = f"actions/workflows/{workflow}"
-    runs = api(repo, f"{path}/runs", "-X", "GET", "-f", f"branch={branch}", "-f", f"head_sha={head}")
-    for item in runs["workflow_runs"]:
-        if (item["status"] != "completed" and item["event"] in {"pull_request", "push", "workflow_dispatch"}
-                and (item["head_repository"] or {}).get("full_name") == repo
-                and item["head_branch"] == branch and item["head_sha"] == head):
-            return item
+    # A queued run can appear in the workflow feed before GitHub's branch
+    # and head_sha filters find it. Match the recent jobs locally first.
+    recent = api(repo, f"{path}/runs?per_page=30")
+
+    def active(items):
+        return next((item for item in items
+                     if item["status"] != "completed"
+                     and item["event"] in {"pull_request", "push", "workflow_dispatch"}
+                     and (item["head_repository"] or {}).get("full_name") == repo
+                     and item["head_branch"] == branch and item["head_sha"] == head), None)
+
+    match = active(recent["workflow_runs"])
+    if not match and len(recent["workflow_runs"]) == 30:
+        # A long-running job may have fallen off the first page.
+        older = api(repo, f"{path}/runs", "-X", "GET", "-f", f"branch={branch}", "-f", f"head_sha={head}")
+        match = active(older["workflow_runs"])
+    if match:
+        return match
 
     dispatch = api(repo, f"{path}/dispatches", "-H", "X-GitHub-Api-Version: 2026-03-10", "-f", f"ref={branch}")
     return api(repo, f"actions/runs/{dispatch['workflow_run_id']}")

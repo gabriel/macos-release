@@ -49,7 +49,9 @@ the same `actor` in the caller workflow. Use `--workflow public-ci.yml` or
 `--branch trunk` for a different caller filename or default branch. The
 defaults are `ci.yml` and `main`. Run the reviewed installer again to update
 the hook. It refuses to change an active agent’s launch settings or replace
-an unrelated hook. When adopting a runner with working build storage, pass
+an unrelated hook. After stopping an idle service, wait until `launchctl print`
+no longer finds it before running the installer. When adopting a runner with
+working build storage, pass
 `--keep-storage` on every installation to leave `BUILDS_ROOT`, `MISE_DATA_DIR`
 and `MISE_CACHE_DIR` as configured. Check that the runner is online after
 signing in.

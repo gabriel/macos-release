@@ -52,6 +52,26 @@ class MacMiniTests(unittest.TestCase):
         self.assertIn(self.repo, self.watch.call_args.args)
         self.assertEqual(self.api.call_args.args[1], "actions/runs/42/jobs?per_page=100")
 
+    def test_joins_queued_run_missing_from_filtered_results(self):
+        queued = dict(self.run_info, status="queued")
+        recent = [dict(queued, head_branch="other", id=43), dict(queued, head_sha="old", id=44),
+                  dict(queued, event="pull_request_target", id=45), queued]
+
+        def feed(repo, path, *args):
+            if path.endswith("/dispatches"):
+                self.fail("A queued job already covers this commit")
+            return {"workflow_runs": [] if args else recent}
+
+        self.api.side_effect = feed
+        self.assertEqual(runner_ci.find_or_dispatch(self.repo, "ci.yml", "fix/chat", "abc"), queued)
+
+    def test_finds_a_long_build_beyond_the_latest_runs(self):
+        page = [dict(self.run_info, head_sha="other")] * 30
+        self.api.side_effect = [{"workflow_runs": page}, {"workflow_runs": [self.run_info]}]
+        self.assertEqual(runner_ci.find_or_dispatch(self.repo, "ci.yml", "fix/chat", "abc"), self.run_info)
+        self.assertIn("branch=fix/chat", self.api.call_args.args)
+        self.assertIn("head_sha=abc", self.api.call_args.args)
+
     def test_dispatches_instead_of_joining_a_fork_or_finished_run_and_detects_a_race(self):
         runs = [dict(self.run_info, head_repository={"full_name": "fork/Sketch"}),
                 dict(self.run_info, status="completed")]
