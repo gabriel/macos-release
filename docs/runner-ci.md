@@ -49,7 +49,10 @@ the same `actor` in the caller workflow. Use `--workflow public-ci.yml` or
 `--branch trunk` for a different caller filename or default branch. The
 defaults are `ci.yml` and `main`. Run the reviewed installer again to update
 the hook. It refuses to change an active agent’s launch settings or replace
-an unrelated hook. Check that the runner is online after signing in.
+an unrelated hook. When adopting a runner with working build storage, pass
+`--keep-storage` on every installation to leave `BUILDS_ROOT`, `MISE_DATA_DIR`
+and `MISE_CACHE_DIR` as configured. Check that the runner is online after
+signing in.
 
 ## Connect the app
 
@@ -129,6 +132,11 @@ run = "scripts/ci-test.sh"
 - Omit `snapshots` for apps without images. With the example setting, save
   synthetic test windows in `dist/notes-ui/*.png`. The workflow uploads them
   for seven days and fails a successful test run that produced no PNGs.
+- For comparison tests, set `snapshot-failures: notes-ui-diagnostics` to save
+  the contents of `dist/snapshot-failures/` only when the test step fails.
+  This directory may include nested images, diffs and logs.
+- Set `timeout-minutes` when builds and the wait for a free session might
+  exceed the default 120 minutes.
 
 Sign in to GitHub CLI with access to run the workflow. Commit, push and run
 `mise test` from the clean app checkout. It joins a live run or dispatches a
@@ -136,6 +144,33 @@ new one and checks the commit, runner labels and GUI step. It refuses to
 dispatch recursively in Actions. For custom workflows, `macos-release test
 --help` lists overrides for the workflow, detached default branch,
 repository-specific label and required step name.
+
+## Use the same session in an existing workflow
+
+For a trusted job with custom runner labels, multiple build lanes or a
+separate checkout, use the [composite action](../runner-ci/action.yml)
+before checkout. Pin the action to a reviewed commit. Keep the caller’s
+repository and event restrictions in place. The action checks the account
+and graphical login once the job starts. The runner’s registration, access
+policy and job-start hook control which jobs can start.
+
+```yaml
+steps:
+  - uses: gabriel/macos-release/runner-ci@FULL_COMMIT_SHA
+  - uses: actions/checkout@v5
+    with:
+      persist-credentials: false
+  - run: ./scripts/build-tests
+  - run: runner-ci-session ./scripts/run-tests
+```
+
+The action selects Apple Git and puts `runner-ci-session` on the job’s PATH.
+Pass `with: { app: Notes }` to also set a persistent Cargo home in
+`$BUILDS_ROOT/Machine/Notes/ci/cargo-home`. Omit the input to keep an existing
+cache layout. Use `runner-ci-session COMMAND [ARG ...]` around each group of
+GUI or Keychain operations, including cleanup. It waits on the same persistent
+file as the reusable workflow and returns the command’s exit status. Avoid
+nesting calls because the lock is exclusive. Keep compilation outside the lock.
 
 ## Optional stable Debug app
 

@@ -54,7 +54,7 @@ def write(path, data, mode):
     os.replace(file.name, path)
 
 
-def configure(directory, home, repo, hook):
+def configure(directory, home, repo, hook, *, keep_storage=False):
     # The official runner writes a UTF-8 BOM on macOS.
     registration = json.loads((directory / ".runner").read_bytes())
     if registration.get("gitHubUrl", "").rstrip("/") != f"https://github.com/{repo}":
@@ -70,13 +70,11 @@ def configure(directory, home, repo, hook):
         raise SystemExit("This LaunchAgent does not belong to the selected runner-ci installation.")
 
     guard_path = directory / "runner-ci-guard.sh"
-    cache = home / "Library/Caches" / (repo.split("/")[1].lower() + "-ci")
-    settings = {
-        "ACTIONS_RUNNER_HOOK_JOB_STARTED": str(guard_path),
-        "BUILDS_ROOT": str(cache / "Builds"),
-        "MISE_DATA_DIR": str(cache / "mise"),
-        "MISE_CACHE_DIR": str(cache / "cache"),
-    }
+    settings = {"ACTIONS_RUNNER_HOOK_JOB_STARTED": str(guard_path)}
+    if not keep_storage:
+        cache = home / "Library/Caches" / (repo.split("/")[1].lower() + "-ci")
+        settings.update(BUILDS_ROOT=str(cache / "Builds"), MISE_DATA_DIR=str(cache / "mise"),
+                        MISE_CACHE_DIR=str(cache / "cache"))
     env = agent.setdefault("EnvironmentVariables", {})
     if env.get("ACTIONS_RUNNER_HOOK_JOB_STARTED", str(guard_path)) != str(guard_path):
         raise SystemExit("The runner already uses a different job-start hook.")
@@ -86,8 +84,9 @@ def configure(directory, home, repo, hook):
     if active and (agent.get("SessionCreate") is not False or not settings.items() <= env.items()):
         raise SystemExit(f"Stop the idle agent with launchctl bootout {target} before changing its settings.")
 
-    for subdir in ("Builds", "mise", "cache"):
-        (cache / subdir).mkdir(parents=True, mode=0o700, exist_ok=True)
+    if not keep_storage:
+        for subdir in ("Builds", "mise", "cache"):
+            (cache / subdir).mkdir(parents=True, mode=0o700, exist_ok=True)
     write(guard_path, hook, 0o700)
     if not active:
         env.update(settings)
@@ -103,11 +102,13 @@ def main():
     parser.add_argument("--actor", help="Trusted GitHub login, defaults to the repository owner")
     parser.add_argument("--workflow", default="ci.yml", help="Caller workflow filename")
     parser.add_argument("--branch", default="main", help="Default branch")
+    parser.add_argument("--keep-storage", action="store_true",
+                        help="Preserve the runner's existing build and mise storage settings")
     args = parser.parse_args()
     if subprocess.check_output(["/usr/bin/id", "-un"], text=True).strip() != "runner-ci":
         raise SystemExit("Run this as the standard runner-ci user on the Mac mini.")
     hook = guard(args.repo, args.actor or args.repo.split("/")[0], args.workflow, args.branch)
-    configure(Path.cwd(), Path.home(), args.repo, hook)
+    configure(Path.cwd(), Path.home(), args.repo, hook, keep_storage=args.keep_storage)
 
 
 if __name__ == "__main__":

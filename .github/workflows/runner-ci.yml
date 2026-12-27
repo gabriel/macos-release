@@ -17,6 +17,13 @@ on:
       snapshots:
         description: Optional artifact name and subdirectory of dist containing test window PNGs
         type: string
+      snapshot-failures:
+        description: Optional artifact name for diagnostics in dist/snapshot-failures on failure
+        type: string
+      timeout-minutes:
+        description: Total job timeout, including the wait for the graphical session
+        type: number
+        default: 120
 
 permissions:
   contents: read
@@ -42,28 +49,19 @@ jobs:
           github.event.pull_request.user.login == (inputs.actor || github.repository_owner))) &&
         format('["self-hosted", "macOS", "ARM64", "runner-ci", "{0}-isolated-account"]', github.event.repository.name) ||
         '["macos-26"]') }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Check the runner-ci graphical login and prepare build storage
         if: runner.environment == 'self-hosted'
+        # A local action path in a called workflow would point to the caller's checkout.
+        uses: gabriel/macos-release/runner-ci@7daab1f21ad53f0284652759082691ed579613ad
+        with:
+          app: ${{ inputs.app }}
+      - name: Validate the snapshot directory
+        if: runner.environment == 'self-hosted' && inputs.snapshots != ''
         env:
-          APP: ${{ inputs.app }}
           SNAPSHOTS: ${{ inputs.snapshots }}
-        run: |
-          test "$(id -un)" = runner-ci
-          [[ "$APP" =~ ^[a-zA-Z0-9][a-zA-Z0-9._\ -]*$ ]]
-          [[ -z "$SNAPSHOTS" || "$SNAPSHOTS" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
-          swift -e '
-            import CoreGraphics
-            import Foundation
-            let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-            guard session?[kCGSessionLoginDoneKey as String] as? Bool == true else {
-              fatalError("Sign in as runner-ci and run the LaunchAgent in its GUI session.")
-            }
-          '
-          cargo_home="${BUILDS_ROOT:-$HOME/Builds}/Machine/$APP/ci/cargo-home"
-          mkdir -p "$cargo_home" "$HOME/Library/Caches"
-          echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
+        run: '[[ "$SNAPSHOTS" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]'
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -79,7 +77,7 @@ jobs:
         id: gui
         if: runner.environment == 'self-hosted'
         # Lock the login session before taking any app-specific build locks.
-        run: /usr/bin/lockf -k "$HOME/Library/Caches/runner-mac-mini-session.lock" mise ci-test
+        run: runner-ci-session mise ci-test
       - name: Save test windows
         if: >-
           ${{ !cancelled() && inputs.snapshots != '' &&
@@ -90,3 +88,10 @@ jobs:
           path: dist/${{ inputs.snapshots }}/*.png
           if-no-files-found: ${{ steps.gui.outcome == 'success' && 'error' || 'ignore' }}
           retention-days: 7
+      - name: Upload snapshot failures
+        if: failure() && inputs.snapshot-failures != '' && steps.gui.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.snapshot-failures }}
+          path: dist/snapshot-failures
+          if-no-files-found: ignore

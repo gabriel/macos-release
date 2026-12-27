@@ -54,6 +54,20 @@ class RunnerSetupTests(unittest.TestCase):
         self.assertEqual(launch.call_args.args[0][1], "print")
 
     @patch("runner_setup.subprocess.run")
+    def test_install_guard_without_moving_an_existing_build_tree(self, launch):
+        launch.return_value.returncode = 1
+        original = {"BUILDS_ROOT": "/Volumes/Builds", "MISE_DATA_DIR": "/Volumes/Tools"}
+        self.agent["EnvironmentVariables"].update(original)
+        self.plist.write_bytes(plistlib.dumps(self.agent))
+        configure(self.root, self.home, "team/notes", self.hook, keep_storage=True)
+        agent = plistlib.loads(self.plist.read_bytes())
+        env = agent["EnvironmentVariables"]
+        self.assertEqual(Path(env.pop("ACTIONS_RUNNER_HOOK_JOB_STARTED")).read_bytes(), self.hook)
+        self.assertEqual(env, self.agent["EnvironmentVariables"])
+        self.assertIs(agent["SessionCreate"], False)
+        self.assertFalse((self.home / "Library/Caches/notes-ci").exists())
+
+    @patch("runner_setup.subprocess.run")
     def test_existing_runner_must_match_before_changes(self, launch):
         with self.assertRaisesRegex(SystemExit, "different repository"):
             configure(self.root, self.home, "team/calendar", self.hook)
