@@ -90,3 +90,28 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Verified", result.stdout)
         self.assertFalse((self.root / "dist").exists())
+
+    def test_app_path_is_shared_but_data_identity_is_per_checkout(self):
+        self.config.write_text('name = "Sketch Pad"\nprefix = "PAD"\nbundle_id = "org.example.Sketch"\n')
+        result = self.invoke("debug-app", "path")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(self.root / "Library/Developer/Sketch Pad/Debug/Sketch Pad.app"))
+        first = self.invoke("debug-app", "data-id")
+        self.assertRegex(first.stdout.strip(), r"^org\.example\.Sketch\.debug\.[a-f0-9]{8}$")
+        self.root = self.root / "second checkout"
+        self.root.mkdir()
+        (self.root / "release.toml").write_text(self.config.read_text())
+        self.assertEqual(self.invoke("debug-app", "path").stdout, result.stdout)
+        self.assertNotEqual(first.stdout, self.invoke("debug-app", "data-id").stdout)
+
+    def test_app_commands_reject_unsafe_inputs_without_launching(self):
+        for args, reason in (
+            (("--bundle-id", "org.example.Sample", "quit"), "distinct"),
+            (("smoke", "--ready-file", "../another-file"), "relative"),
+            (("test", "Sample.app"), "Supply a command"),
+        ):
+            result = self.invoke("debug-app", *args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(reason, result.stderr)
+        self.config.write_text(CONFIG.replace('name = "Sample"', 'name = "../Applications"'))
+        self.assertIn("Invalid app filename", self.invoke("debug-app", "open").stderr)

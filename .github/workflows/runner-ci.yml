@@ -1,0 +1,97 @@
+name: Mac mini CI
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: Trusted caller repository, e.g. example/notes
+        type: string
+        required: true
+      app:
+        description: App name for the job and build cache
+        type: string
+        required: true
+      actor:
+        description: Trusted GitHub login (defaults to the repository owner)
+        type: string
+      snapshots:
+        description: Optional artifact name and subdirectory of dist containing test window PNGs
+        type: string
+      snapshot-failures:
+        description: Optional artifact name for diagnostics in dist/snapshot-failures on failure
+        type: string
+      timeout-minutes:
+        description: Total job timeout, including the wait for the graphical session
+        type: number
+        default: 120
+
+permissions:
+  contents: read
+
+# Replace stale queued runs, but let the active job restore the Debug app.
+concurrency:
+  group: macos-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: Build and test ${{ inputs.app }}
+    # External PRs get a hosted build. The separate job-start hook on the
+    # Mac mini enforces the trust policy even if a PR edits its workflow.
+    runs-on: >-
+      ${{ fromJSON(
+        github.repository == inputs.repository &&
+        github.actor == (inputs.actor || github.repository_owner) &&
+        ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) ||
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == (inputs.actor || github.repository_owner))) &&
+        format('["self-hosted", "macOS", "ARM64", "runner-ci", "{0}-isolated-account"]', github.event.repository.name) ||
+        '["macos-26"]') }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Check the runner-ci graphical login and prepare build storage
+        if: runner.environment == 'self-hosted'
+        # A local action path in a called workflow would point to the caller's checkout.
+        uses: gabriel/macos-release/runner-ci@7daab1f21ad53f0284652759082691ed579613ad
+        with:
+          app: ${{ inputs.app }}
+      - name: Validate the snapshot directory
+        if: runner.environment == 'self-hosted' && inputs.snapshots != ''
+        env:
+          SNAPSHOTS: ${{ inputs.snapshots }}
+        run: '[[ "$SNAPSHOTS" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: 2026.8.8
+          cache: ${{ runner.environment != 'self-hosted' }}
+      - name: Build the app and compile its tests
+        env:
+          MACOS_RELEASE_RUNNER: ${{ runner.environment }}
+        run: mise ci-build
+      - name: Run macOS app tests
+        id: gui
+        if: runner.environment == 'self-hosted'
+        # Lock the login session before taking any app-specific build locks.
+        run: runner-ci-session mise ci-test
+      - name: Save test windows
+        if: >-
+          ${{ !cancelled() && inputs.snapshots != '' &&
+              (steps.gui.outcome == 'success' || steps.gui.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.snapshots }}
+          path: dist/${{ inputs.snapshots }}/*.png
+          if-no-files-found: ${{ steps.gui.outcome == 'success' && 'error' || 'ignore' }}
+          retention-days: 7
+      - name: Upload snapshot failures
+        if: failure() && inputs.snapshot-failures != '' && steps.gui.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.snapshot-failures }}
+          path: dist/snapshot-failures
+          if-no-files-found: ignore
