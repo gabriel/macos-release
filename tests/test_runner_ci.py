@@ -1,6 +1,7 @@
 """Check remote test selection and completion without contacting GitHub."""
 
 import argparse
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -49,6 +50,7 @@ class MacMiniTests(unittest.TestCase):
         runner_ci.test(self.repo, self.args)
         self.assertEqual(self.watch.call_args.args[:4], ("gh", "run", "watch", "42"))
         self.assertIn("--exit-status", self.watch.call_args.args)
+        self.assertIn("60", self.watch.call_args.args)
         self.assertIn(self.repo, self.watch.call_args.args)
         self.assertEqual(self.api.call_args.args[1], "actions/runs/42/jobs?per_page=100")
 
@@ -110,3 +112,63 @@ class MacMiniTests(unittest.TestCase):
         with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}), self.assertRaisesRegex(SystemExit, "recursively"):
             runner_ci.test(self.repo, self.args)
         self.api.assert_not_called()
+
+    def test_interrupted_monitor_resumes_the_same_run(self):
+        self.watch.side_effect = [subprocess.CalledProcessError(1, ["gh"]), None]
+        self.api.side_effect = [self.refs, {"workflow_runs": [self.run_info]}, self.run_info, {"jobs": [self.job]}]
+        runner_ci.test(self.repo, self.args)
+        first, second = self.watch.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(self.api.call_args_list[2].args[1], "actions/runs/42")
+
+    def test_interrupted_monitor_checks_gui_step_even_if_run_finished(self):
+        self.watch.side_effect = subprocess.CalledProcessError(1, ["gh"])
+        self.api.side_effect = [self.refs, {"workflow_runs": [self.run_info]},
+                                {"status": "completed", "conclusion": "success"}, {"jobs": []}]
+        with self.assertRaisesRegex(SystemExit, "runner-ci"):
+            runner_ci.test(self.repo, self.args)
+        self.watch.assert_called_once()
+
+    def test_failed_run_and_interrupt_do_not_restart_monitor(self):
+        self.api.return_value = {"status": "completed", "conclusion": "failure"}
+        for status in (1, 130):
+            with self.subTest(status=status):
+                self.watch.reset_mock()
+                self.watch.side_effect = subprocess.CalledProcessError(status, ["gh"])
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runner_ci.watch(self.repo, "42")
+                self.watch.assert_called_once()
+        self.api.assert_called_once_with(self.repo, "actions/runs/42")
+
+
+class RateLimitTests(unittest.TestCase):
+    @patch("runner_ci.time.time", return_value=100)
+    @patch("runner_ci.time.sleep")
+    @patch("runner_ci.output")
+    def test_waits_for_explicit_github_reset_before_retrying_read(self, output, sleep, now):
+        for headers, delay in [("HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: 130", 31),
+                               ("HTTP/2.0 429 Too Many Requests\nRetry-After: 17", 17)]:
+            with self.subTest(headers=headers):
+                sleep.reset_mock()
+                output.reset_mock()
+                output.side_effect = [subprocess.CalledProcessError(1, ["gh"], output=headers + "\n\n{}"),
+                                      'HTTP/2.0 200 OK\n\n{"status":"in_progress"}']
+                self.assertEqual(runner_ci.api("example/Sketch", "actions/runs/42")["status"], "in_progress")
+                sleep.assert_called_once_with(delay)
+                first, second = output.call_args_list
+                self.assertEqual(first, second)
+
+    @patch("runner_ci.time.sleep")
+    @patch("runner_ci.output")
+    def test_permission_errors_and_dispatches_are_never_retried(self, output, sleep):
+        for extra in ((), ("-f", "ref=main")):
+            with self.subTest(extra=extra):
+                output.reset_mock()
+                headers = "HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 7\nX-Ratelimit-Reset: 130"
+                if extra:
+                    headers += "\nRetry-After: 60"
+                output.side_effect = subprocess.CalledProcessError(1, ["gh"], output=headers + "\n\n{}")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runner_ci.api("example/Sketch", "actions/workflows/ci.yml/dispatches", *extra)
+                output.assert_called_once()
+                sleep.assert_not_called()

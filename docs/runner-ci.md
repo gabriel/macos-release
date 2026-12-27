@@ -142,7 +142,10 @@ run = "scripts/ci-test.sh"
 
 Sign in to GitHub CLI with access to run the workflow. Commit, push and run
 `mise test` from the clean app checkout. It joins a live run or dispatches a
-new one and checks the commit, runner labels and GUI step. It refuses to
+new one and checks the commit, runner labels and GUI step. The monitor refreshes
+once a minute. If GitHub interrupts it, the command checks the same run and
+can resume once. A rate-limited read waits for GitHub's retry time before a
+single retry. Dispatch requests are never replayed. The command refuses to
 dispatch recursively in Actions. For custom workflows, `macos-release test
 --help` lists overrides for the workflow, detached default branch,
 repository-specific label and required step name.

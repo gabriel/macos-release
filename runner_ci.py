@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import subprocess
+import time
 from urllib.parse import quote
 
 from project import output, require, run
@@ -17,7 +19,46 @@ def add_commands(commands):
 
 
 def api(repo, path, *args):
-    return json.loads(output("gh", "api", f"repos/{repo}/{path}", *args))
+    command = ("gh", "api", f"repos/{repo}/{path}", *args)
+    # Never replay a dispatch. Only reads with an explicit retry time can wait.
+    if args and args[:2] != ("-X", "GET"):
+        return json.loads(output(*command))
+    try:
+        response = output(*command, "--include")
+    except subprocess.CalledProcessError as error:
+        headers = (error.output or "").partition("\n\n")[0]
+        if not re.match(r"HTTP/\S+ (403|429)\b", headers):
+            raise
+        retry = re.search(r"(?im)^retry-after: (\d+)$", headers)
+        reset = re.search(r"(?im)^x-ratelimit-reset: (\d+)$", headers)
+        if retry:
+            delay = int(retry[1])
+        elif reset and re.search(r"(?im)^x-ratelimit-remaining: 0$", headers):
+            delay = max(1, int(reset[1]) - int(time.time()) + 1)
+        else:
+            raise
+        print(f"GitHub rate limit reached. Retrying the read in {delay}s.", flush=True)
+        time.sleep(delay)
+        response = output(*command, "--include")
+    return json.loads(response.partition("\n\n")[2])
+
+
+def watch(repo, run_id):
+    # Each refresh asks for the run and its jobs. Multiple apps can be queued
+    # for the same graphical login for several minutes.
+    command = ("gh", "run", "watch", run_id, "--repo", repo, "--compact", "--interval", "60", "--exit-status")
+    try:
+        run(*command)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        # gh exits 1 for a failed workflow and for an interrupted API read.
+        # Recheck the same run before resuming. Never queue another run here.
+        item = api(repo, f"actions/runs/{run_id}")
+        if item["status"] != "completed":
+            run(*command)
+        elif item["conclusion"] != "success":
+            raise
 
 
 def find_or_dispatch(repo, workflow, branch, head):
@@ -65,7 +106,7 @@ def test(repo, args):
             "The branch moved before CI started. Check the pushed commit and try again.")
 
     run_id = str(item["id"])
-    run("gh", "run", "watch", run_id, "--repo", repo, "--compact", "--interval", "15", "--exit-status")
+    watch(repo, run_id)
     # A green workflow can still mean a hosted build or a skipped GUI test.
     label = args.label or f"{repo.split('/')[1]}-isolated-account"
     required = {"self-hosted", "runner-ci", label.lower()}
