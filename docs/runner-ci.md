@@ -218,3 +218,48 @@ The app must honor these variables for data isolation. Optionally wait for
 a file in the fresh data directory using `smoke --ready-file '{data_id}.sqlite'`.
 The hosted command runs under the app lock. Its exit status propagates and
 the previous Debug bundle is restored on success or failure.
+
+## Add a second runner on a shared Mac
+
+Use a separate runner installation, registration, checkout and writable build
+directory for each worker. Keep the same repository guard and labels, and keep
+the graphical session lock for all UI and Keychain work. A second checkout
+can compile while the first is testing. Never share a Cargo target directory,
+DerivedData or staged checkout between concurrent jobs.
+
+To let several repositories share one additional job at a time, install the
+reviewed [runner_capacity.py](../runner_capacity.py) outside the checkout,
+alongside the job-start guard. Append this command **only to the additional
+runners**, after all trust and storage checks. Reapply it when regenerating
+the guard. Use a Python 3 interpreter installed on the runner.
+
+```sh
+/opt/homebrew/bin/python3 -I "$HOME/Library/Application Support/Tart CI/runner_capacity.py" reserve
+```
+
+The hook records the Actions worker PID and start time under
+`~/Library/Caches/runner-mac-mini-extra.slot`. It waits up to one hour for
+the previous worker to exit. A cancelled job needs no background monitor or
+completion hook. Original runners skip this wait. Do not remove or replace
+the slot file while the runners are active.
+
+### Limit per-revision Rust outputs
+
+For Hancho-style worktrees that lock `build.lock` for the duration of a
+build and put Cargo outputs in `Cargo`, run the following from a trusted
+job-start hook before compiling. Set `worktree` to the physical build path
+for that registration. Preview first and add `--apply` to remove the listed
+cache entries. Use fixed crate names and a path from the runner configuration.
+
+```sh
+/opt/homebrew/bin/python3 -I "$HOME/Library/Application Support/Tart CI/runner_capacity.py" \
+  trim "$worktree" hancho fritz-gguf
+```
+
+The helper skips busy worktrees. It considers only completed, hashed units
+in the named crates under `Cargo/debug/build`. It keeps the newest 24 units
+per crate and at least three of each fingerprint kind. This limits old revision
+builds by count. Disk use varies with the size of those builds. Links, hidden
+markers, unrecognized layouts, release products and shared package downloads
+are left alone. Output lists the action, allocated bytes, newest file timestamp
+in nanoseconds since the Unix epoch and path, separated by tabs.
