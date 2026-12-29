@@ -43,6 +43,19 @@ reserve(Path(sys.argv[1]), (os.getpid(), process(os.getpid())[1]))
         slot.write_text(f"{os.getpid()} obsolete\n")
         capacity.reserve(slot, (os.getpid(), capacity.process(os.getpid())[1]))
 
+    def test_pool_reuses_any_vacancy_without_waiting_for_another_live_worker(self):
+        slot = self.home / "pool"
+        with contextlib.ExitStack() as stack:
+            workers = [stack.enter_context(subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE))
+                       for _ in range(3)]
+            identities = [(p.pid, capacity.process(p.pid)[1]) for p in workers]
+            for identity in identities:
+                capacity.reserve(slot, identity, slots=3)
+            workers[1].communicate(timeout=5)
+            capacity.reserve(slot, (os.getpid(), capacity.process(os.getpid())[1]), slots=3)
+            self.assertEqual({int(row.split()[0]) for row in slot.read_text().splitlines()},
+                             {workers[0].pid, workers[2].pid, os.getpid()})
+
     def cache(self):
         cargo = self.home / "Cargo"
         self.crate = cargo / "debug/build/sample"

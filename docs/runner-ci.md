@@ -227,21 +227,22 @@ the graphical session lock for all UI and Keychain work. A second checkout
 can compile while the first is testing. Never share a Cargo target directory,
 DerivedData or staged checkout between concurrent jobs.
 
-To let several repositories share one additional job at a time, install the
+To let four registrations share three concurrent job slots, install the
 reviewed [runner_capacity.py](../runner_capacity.py) outside the checkout,
-alongside the job-start guard. Append this command **only to the additional
-runners**, after all trust and storage checks. Reapply it when regenerating
-the guard. Use a Python 3 interpreter installed on the runner.
+alongside the job-start guard. Append this command to **all four runners**
+after all trust and storage checks. Reapply it when regenerating the guard.
+Use a Python 3 interpreter installed on the runner.
 
 ```sh
-/opt/homebrew/bin/python3 -I "$HOME/Library/Application Support/Tart CI/runner_capacity.py" reserve
+/opt/homebrew/bin/python3 -I "$HOME/Library/Application Support/Tart CI/runner_capacity.py" reserve --slots 3
 ```
 
 The hook records the Actions worker PID and start time under
 `~/Library/Caches/runner-mac-mini-extra.slot`. It waits up to one hour for
-the previous worker to exit. A cancelled job needs no background monitor or
-completion hook. Original runners skip this wait. Do not remove or replace
-the slot file while the runners are active.
+any slot to become free. Use the same limit in every participating guard.
+This allows two secondary registrations to proceed when original runners are
+idle. A cancelled job needs no background monitor or completion hook. Do not
+remove or replace the slot file while the runners are active.
 
 ### Limit per-revision Rust outputs
 

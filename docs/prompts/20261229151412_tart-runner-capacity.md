@@ -17,3 +17,7 @@ Yes go ahead and bump to 8 CPUs and add the extra runners. Can we clean up the o
 ## Delegated CI monitoring
 
 Monitor the open PR for codex/tart-runner-capacity in gabriel/macos-release from ~/projects/macos-release-tart-ci until all checks on the latest head complete. Inspect failures, fix any caused by the changes, commit and push and monitor again. Report the check links and final head. Do not merge or touch the active VM or any other checkout. Follow AGENTS.md.
+
+## Follow-up CI monitoring
+
+Monitor the updated head of gabriel/macos-release #4 after the shared three-slot change. Fix any check failures caused by this change in ~/projects/macos-release-tart-ci, commit, push and monitor again. Report the head and check links. Leave the VM and other checkouts untouched. Do not merge.

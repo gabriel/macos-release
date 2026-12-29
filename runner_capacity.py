@@ -39,7 +39,7 @@ def worker():
     raise SystemExit("Expected a GitHub Actions runner job-start hook.")
 
 
-def reserve(path, owner):
+def reserve(path, owner, slots=1):
     # Only the short read/check/write needs a mutex. The worker outlives the
     # hook. A cancelled job frees its slot without needing a completion hook.
     deadline = time.monotonic() + 3600
@@ -49,14 +49,19 @@ def reserve(path, owner):
             if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink != 1:
                 raise SystemExit("Expected a private runner slot file.")
             fcntl.flock(slot, fcntl.LOCK_EX)
-            previous = slot.read().strip()
-            if previous:
-                pid, started = previous.split(" ", 1)
+            live = []
+            for line in slot:
+                pid, started = line.strip().split(" ", 1)
                 current = process(int(pid))
-            if not previous or not current or current[1] != started or owner == (int(pid), started):
+                if current and current[1] == started:
+                    live.append((int(pid), started))
+            if owner in live:
+                return
+            if len(live) < slots:
                 slot.seek(0)
                 slot.truncate(0)
-                print(*owner, file=slot, flush=True)
+                for entry in [*live, owner]:
+                    print(*entry, file=slot)
                 return
         if time.monotonic() >= deadline:
             raise SystemExit("Timed out waiting for the additional Mac mini job slot.")
@@ -143,14 +148,17 @@ def trim(worktree, crates, apply):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("reserve")
+    pool = commands.add_parser("reserve")
+    pool.add_argument("--slots", type=int, default=1)
     prune = commands.add_parser("trim")
     prune.add_argument("worktree", type=Path)
     prune.add_argument("crates", nargs="+")
     prune.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if args.command == "reserve":
-        reserve(Path.home() / "Library/Caches/runner-mac-mini-extra.slot", worker())
+        if args.slots < 1:
+            parser.error("Provide at least one slot.")
+        reserve(Path.home() / "Library/Caches/runner-mac-mini-extra.slot", worker(), args.slots)
     else:
         trim(args.worktree, args.crates, args.apply)
 
