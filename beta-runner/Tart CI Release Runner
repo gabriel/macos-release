@@ -1,0 +1,16 @@
+#!/bin/bash
+# Run the official listener and all job children inside a per-repository sandbox.
+set -eu
+umask 077
+tools="$(cd -P "$(dirname "$0")" && pwd)"
+base="${tools%/*}"
+app="$1"
+dir="$base/$app"
+cd "$dir/runner"
+exec /usr/bin/env -i HOME="$dir/home" TMPDIR="$dir/temp/" LANG=en_US.UTF-8 \
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin" DOTNET_EnableDiagnostics=0 \
+  ACTIONS_RUNNER_HOOK_JOB_STARTED="$tools/guard.sh" BETA_CLIENT="$tools/request.sh" \
+  BETA_REPO="$2" BETA_ACTOR="$3" BETA_INBOX="$base/inbox/$app" BETA_RESULTS="$base/results/$app" \
+  /usr/bin/sandbox-exec -D USER_HOME="$HOME" -D BASE="$base" -D INSTANCE="$dir" \
+  -D INBOX="$base/inbox/$app" -D RESULTS="$base/results/$app" -D TOOLS="$tools" \
+  -f "$tools/listener.sb" ./run.sh

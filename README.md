@@ -18,8 +18,8 @@ credentials or a publishing configuration.
 
 ## Automatic betas
 
-The [host beta worker](docs/host-beta.md) can run an app's existing
-`make beta` after trusted main CI succeeds. Publishing runs on the signing
+The [Beta workflow](docs/host-beta.md) requests `make beta` from the host
+after trusted main CI succeeds or on manual dispatch. Publishing runs on the signing
 Mac, with a separate clone and credentials outside the shared CI guest.
 
 ## Use from a checkout
