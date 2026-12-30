@@ -16,7 +16,8 @@ this script, independent of the app checkouts.
 
 ## Configure the release account
 
-Create an owner-only directory outside all checkouts. Put a private
+Create an owner-only directory outside all checkouts. Install the executable
+`Tart CI Beta Publisher` and `host_beta.py` together there. Put a private
 `config.json` in it, for example
 
 ```json
@@ -55,11 +56,13 @@ repo=example/notes
 mkdir -p "$repo"
 sha=$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha) &&
   (set -C && printf '{"sha":"%s","result":"baseline"}\n' "$sha" > "$repo/state.json")
-python3 -B host_beta.py config.json --check
+"./Tart CI Beta Publisher" --check
 ```
 
-Run the same command without `--check` every minute using a user LaunchAgent
-with `StartInterval` set to 60, explicit absolute paths, the correct
+Set the user LaunchAgent's `ProgramArguments` to a single entry, the absolute
+path to `Tart CI Beta Publisher`. This gives the login item a recognizable
+name. The script runs Python internally and locates the worker and config
+beside itself. Set `StartInterval` to 60 and configure the correct
 `PATH`, `BUILDS_ROOT` and Xcode selection, and private stdout and stderr logs.
 The account must stay logged in. Each invocation exits after one pass.
 The worker holds a single lock and runs publishers sequentially. It waits

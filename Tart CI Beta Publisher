@@ -1,0 +1,5 @@
+#!/bin/sh
+# Keep the LaunchAgent identifiable in macOS Login Items.
+set -eu
+cd -P "$(dirname "$0")"
+exec /usr/bin/python3 -I -B "$PWD/host_beta.py" "$PWD/config.json" "$@"
