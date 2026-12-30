@@ -16,6 +16,12 @@ graphical session lock. The optional `debug-app` commands coordinate a stable
 signed launch path across worktrees. These features work without release
 credentials or a publishing configuration.
 
+## Automatic betas
+
+The [host beta worker](docs/host-beta.md) can run an app's existing
+`make beta` after trusted main CI succeeds. Publishing runs on the signing
+Mac, with a separate clone and credentials outside the shared CI guest.
+
 ## Use from a checkout
 
 Pin this repository by full commit and archive SHA-256 using mise's HTTP backend.
