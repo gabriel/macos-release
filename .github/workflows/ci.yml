@@ -1,19 +1,40 @@
 name: macos-release
+
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   check:
-    runs-on: macos-26
-    timeout-minutes: 10
+    # The runner's job-start hook independently checks the repository, actor and event.
+    runs-on: >-
+      ${{ fromJSON(
+        github.repository == 'gabriel/macos-release' &&
+        github.actor == 'gabriel' && github.triggering_actor == 'gabriel' &&
+        ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) ||
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.user.login == 'gabriel' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
+        '["self-hosted", "macOS", "ARM64", "tart-public", "macos-release-ci"]' ||
+        '["macos-26"]') }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - name: Select Python 3.12 with the runner's mise installation
+        if: runner.environment == 'self-hosted'
+        run: |
+          mise install python@3.12.14
+          echo "$(mise where python@3.12.14)/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.12"
       - run: python3 -B -m unittest discover -s tests
