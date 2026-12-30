@@ -1,10 +1,10 @@
 # macos-release
 
-Shared macOS app testing and release commands for [Hancho](https://github.com/gabriel/hancho)
-and [Fritz](https://github.com/gabriel/fritz). The app owns compilation, bundle
-contents, entitlements, artwork and the website. This tool owns release selection,
-Apple and Sparkle credential checks, notarization, DMGs, feed generation,
-publication to GitHub Releases and Cloudflare R2, and live verification.
+> [!WARNING]
+> **Deprecated.** [Project Kit](https://github.com/gabriel/project-kit) replaces macos-release for macOS app testing and distribution.
+> See the [Mac release guide](https://github.com/gabriel/project-kit/blob/main/docs/mac-releases.md) for signing, notarization, and publishing, or the [CI setup guide](https://github.com/gabriel/project-kit/blob/main/docs/runner-ci.md) for shared runners.
+
+The instructions below are for apps still pinned to macos-release.
 
 ## Run and test on a Mac mini
 
