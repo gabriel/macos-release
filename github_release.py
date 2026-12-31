@@ -12,7 +12,9 @@ VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?"
 
 
 class GitHubUnavailable(RuntimeError):
-    """GitHub returned a transient server error, possibly after applying a write."""
+    """GitHub was unreachable, possibly after applying a write."""
+
+    prepared = None
 
 
 def retry_github(action, *args):
@@ -25,17 +27,35 @@ def retry_github(action, *args):
     return action(*args)
 
 
-def gh(*args, missing=None):
-    result = subprocess.run(["gh", *args], text=True, capture_output=True)
+def remote_ref(ref):
+    result = retry_github(command, "git", "ls-remote", "origin", ref)
+    return result.split()[0] if result.strip() else ""
+
+
+def command(*args, missing=None):
+    operation = " ".join(args[:2])
+    # Uploads can be much larger than the small source metadata downloads.
+    timeout = 1800 if args[:3] == ("gh", "release", "upload") else 120
+    try:
+        result = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise GitHubUnavailable(f"{operation} timed out") from None
     if not result.returncode:
         return result.stdout
     message = result.stderr.strip()
     if missing and re.search(missing, message):
         return None
-    operation = " ".join(args[:2])
-    if re.search(r"\bHTTP (?:500|502|503|504)\b", message):
-        raise GitHubUnavailable(f"gh {operation} failed: {message}")
-    raise RuntimeError(f"gh {operation} failed: {message or result.returncode}")
+    # Signed GitHub asset URLs include temporary credentials.
+    message = re.sub(r"https?://[^\s\"']+\?[^\s\"']+", "[URL]", message)
+    if re.search(r"\bHTTP (?:408|500|502|503|504)\b|timed? out|timeout|deadline exceeded|"
+                 r"connection reset by peer|could not resolve host|temporary failure in name resolution",
+                 message, re.I):
+        raise GitHubUnavailable(f"{operation} failed: {message}")
+    raise RuntimeError(f"{operation} failed: {message or result.returncode}")
+
+
+def gh(*args, missing=None):
+    return command("gh", *args, missing=missing)
 
 
 def api(repo, path):

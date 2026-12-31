@@ -9,6 +9,8 @@ import xml.etree.ElementTree as ET
 
 from argparse import Namespace
 import signed
+import beta_attempt as beta
+import github_release as github
 from signed import SPARKLE, SignedRelease
 from support import SAMPLE
 
@@ -129,6 +131,10 @@ class BetaTests(unittest.TestCase):
         self.version = "0.1.0-beta.2"
         self.commit = "a" * 40
         stack.enter_context(patch("signed.check_website"))
+        self.remote = stack.enter_context(patch("signed.github.remote_ref",
+                                                side_effect=lambda ref: self.command("git", "ls-remote", "origin", ref)))
+        stack.enter_context(patch("signed.github.check_access"))
+        stack.enter_context(patch("signed.github.gh", side_effect=lambda *args: self.command("gh", *args)))
         self.commands = stack.enter_context(patch("signed.run"))
         self.output = stack.enter_context(patch("signed.output", side_effect=self.command))
         stack.enter_context(patch.object(self.release, "check_credentials"))
@@ -210,7 +216,7 @@ class BetaTests(unittest.TestCase):
         self.publish.assert_not_called()
 
     def test_reserved_tag_stops_before_build(self):
-        self.output.side_effect = lambda *args: "taken" if args[-1].startswith("refs/tags/") else self.command(*args)
+        self.remote.side_effect = [self.commit, "taken"]
         with self.assertRaisesRegex(SystemExit, "already reserved"):
             self.invoke("beta")
         self.prepare.assert_not_called()
@@ -227,6 +233,43 @@ class BetaTests(unittest.TestCase):
         del self.feed.return_value[2]
         with self.assertRaisesRegex(SystemExit, "Feed history changed"):
             self.invoke("beta")
+        self.publish.assert_not_called()
+
+    def test_host_skips_a_superseded_notarized_build_without_reusing_it(self):
+        self.remote.side_effect = [self.commit, "", "b" * 40]
+        with patch.dict(os.environ, MACOS_RELEASE_BETA_SHA=self.commit, MACOS_RELEASE_BETA_RESULT="result"):
+            with beta.hosted():
+                self.invoke("beta")
+        self.publish.assert_not_called()
+        self.verify.assert_called_once()
+        self.assertEqual(json.loads(Path("result").read_text()), {"result": "superseded"})
+        self.assertEqual(self.release.next_beta(self.old), ("0.1.0-beta.3", 4))
+
+    def test_host_recovers_a_draft_without_another_notarization(self):
+        self.publish.side_effect = [github.GitHubUnavailable("timeout"), None]
+        with patch.dict(os.environ, MACOS_RELEASE_BETA_SHA=self.commit, MACOS_RELEASE_BETA_RESULT="result"):
+            with self.assertRaises(github.GitHubUnavailable), beta.hosted():
+                self.invoke("beta")
+            record = json.loads(Path("result").read_text())
+            self.assertEqual(record["prepared"], dict(version=self.version, build=3, commit=self.commit))
+            os.environ["MACOS_RELEASE_BETA_RESUME"] = json.dumps(record["prepared"])
+            with patch("signed.github.find_release", return_value={"isDraft": True}), beta.hosted():
+                self.invoke("beta")
+        self.prepare.assert_called_once()
+        self.assertEqual(self.publish.call_count, 2)
+        self.assertEqual(self.verify.call_count, 2)
+
+    def test_tip_timeout_resumes_verified_build_but_yields_if_main_advanced(self):
+        self.remote.side_effect = [self.commit, "", github.GitHubUnavailable("timeout"), "", "b" * 40]
+        with patch.dict(os.environ, MACOS_RELEASE_BETA_SHA=self.commit, MACOS_RELEASE_BETA_RESULT="result"):
+            with self.assertRaises(github.GitHubUnavailable), beta.hosted():
+                self.invoke("beta")
+            pending = json.loads(Path("result").read_text())["prepared"]
+            os.environ["MACOS_RELEASE_BETA_RESUME"] = json.dumps(pending)
+            with patch("signed.github.find_release", return_value=None), beta.hosted():
+                self.invoke("beta")
+            self.assertEqual(json.loads(Path("result").read_text()), {"result": "superseded"})
+        self.prepare.assert_called_once()
         self.publish.assert_not_called()
 
     def test_main_must_still_match_after_build(self):

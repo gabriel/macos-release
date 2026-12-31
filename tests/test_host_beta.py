@@ -9,6 +9,17 @@ from unittest.mock import patch
 import host_beta as beta
 
 
+class NetworkTests(unittest.TestCase):
+    @patch("host_beta.time.sleep")
+    def test_retry_remote_reads_only(self, sleep):
+        timeout = subprocess.TimeoutExpired("gh", 120)
+        with patch("subprocess.check_output", side_effect=[timeout, "ready", timeout]):
+            self.assertEqual(beta.output("gh", "api", "repos/example/app"), "ready")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                beta.output("git", "merge", "--ff-only", "main")
+        sleep.assert_called_once_with(2)
+
+
 class HostBeta(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -129,8 +140,7 @@ class HostBeta(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CI"):
                 self.request("workflow_dispatch")
         self.head.side_effect = [self.sha, "b" * 40]
-        with self.assertRaisesRegex(ValueError, "changed"):
-            self.request()
+        self.assertIn("Superseded", self.request())
         self.head.side_effect = None
         with patch.object(beta, "gate", side_effect=["passed", "failure"]), self.assertRaises(ValueError):
             self.request()
@@ -156,6 +166,66 @@ class HostBeta(unittest.TestCase):
         self.sha = self.commit("change")
         self.run_data["head_sha"] = self.head.return_value = self.sha
         self.assertIn("succeeded", self.request())
+
+    def simulate_make(self, responses):
+        self.app["recover_beta"] = True
+        self.start(patch("host_beta.time.sleep"))
+        original = subprocess.run
+        self.attempts = []
+
+        def execute(cmd, **kwargs):
+            if cmd != ["make", "beta"]:
+                return original(cmd, **kwargs)
+            env = kwargs["env"]
+            self.attempts.append((env["MACOS_RELEASE_BETA_SHA"], json.loads(env.get("MACOS_RELEASE_BETA_RESUME", "null"))))
+            rc, receipt = responses.pop(0)
+            if receipt:
+                Path(env["MACOS_RELEASE_BETA_RESULT"]).write_text(json.dumps(receipt))
+            return subprocess.CompletedProcess(cmd, rc)
+
+        self.start(patch("host_beta.subprocess.run", side_effect=execute))
+
+    def test_preflight_retries_reauthorize_and_do_not_pause_future_requests(self):
+        retry = (2, {"result": "retry", "prepared": None})
+        self.simulate_make([retry] * 3 + [(0, None)])
+        with self.assertRaisesRegex(ValueError, "exhausted"):
+            self.request()
+        self.assertEqual(json.loads(self.state.read_text())["sha"], self.previous)
+        self.assertIn("succeeded", self.request(ticket="43-1"))
+        self.assertEqual(self.attempts, [(self.sha, None)] * 4)
+
+    def test_resume_prepared_before_building_newer_main(self):
+        old = self.sha
+        pending = dict(version="1.0.1-beta.2", build=4, commit=old)
+        retry = (2, {"result": "retry", "prepared": pending})
+        self.simulate_make([retry] * 3 + [(0, None), (0, None)])
+        with self.assertRaisesRegex(ValueError, "exhausted"):
+            self.request()
+        self.assertEqual(json.loads(self.state.read_text())["prepared"], pending)
+        self.sha = self.commit("newer")
+        self.git("reset", "--hard", old)
+        self.head.return_value = self.sha
+        with patch.object(beta, "gate", return_value="passed"):
+            self.assertIn("succeeded", self.request(ticket="43-1"))
+        self.assertEqual(self.attempts, [(old, None)] + [(old, pending)] * 3 + [(self.sha, None)])
+        self.assertEqual(json.loads(self.state.read_text())["sha"], self.sha)
+        self.assertNotIn("prepared", json.loads(self.state.read_text()))
+
+    def test_new_tip_during_notarization_leaves_previous_state(self):
+        self.simulate_make([(0, {"result": "superseded"}), (0, None)])
+        self.assertIn("Superseded", self.request())
+        self.assertEqual(json.loads(self.state.read_text())["sha"], self.previous)
+        self.sha = self.commit("newer")
+        self.run_data["head_sha"] = self.head.return_value = self.sha
+        self.assertIn("succeeded", self.request(ticket="43-1"))
+
+    def test_timeout_does_not_bypass_authorization_on_retry(self):
+        self.simulate_make([(2, {"result": "retry", "prepared": None})])
+        with patch.object(beta, "authorize", side_effect=[(self.sha, "workflow_run")] * 2 + [ValueError("expired")]):
+            with self.assertRaisesRegex(ValueError, "expired"):
+                beta.handle(self.app, self.folder, "42-1", lambda _: None)
+        self.assertEqual(len(self.attempts), 1)
+        self.assertEqual(json.loads(self.state.read_text())["sha"], self.previous)
 
     def test_partial_publication_pauses_only_this_app(self):
         (self.folder / "fail").touch()
