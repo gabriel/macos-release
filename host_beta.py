@@ -2,6 +2,7 @@
 """Process GitHub Actions beta requests on the signing host."""
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -10,10 +11,26 @@ import plistlib
 import re
 import subprocess
 import sys
+import tempfile
+import time
 
 
 def output(*args, cwd=None):
-    return subprocess.check_output(args, cwd=cwd, text=True, timeout=120).strip()
+    # Only read-only API calls and the idempotent fetch can be repeated.
+    remote = args[:2] in (("gh", "api"), ("git", "fetch"))
+    for delay in (2, 5, 15, None):
+        try:
+            return subprocess.check_output(args, cwd=cwd, text=True, timeout=120,
+                                           stderr=subprocess.PIPE).strip()
+        except subprocess.CalledProcessError as exc:
+            if not remote or not delay or not re.search(
+                    r"timeout|timed out|deadline exceeded|connection reset|could not resolve host|"
+                    r"HTTP (?:408|500|502|503|504)\b", exc.stderr or "", re.I):
+                raise
+        except subprocess.TimeoutExpired:
+            if not remote or not delay:
+                raise
+        time.sleep(delay)
 
 
 def api(repo, path):
@@ -59,7 +76,7 @@ def save(path, data):
     tmp.replace(path)
 
 
-def prepare(app, sha, previous):
+def prepare(app, sha, previous, *, recovery=None):
     root = Path(app["checkout"])
 
     def git(*args):
@@ -80,6 +97,11 @@ def prepare(app, sha, previous):
     if git("rev-parse", "origin/main") != sha:
         return "superseded"
     git("merge-base", "--is-ancestor", previous, sha)
+    if recovery:
+        if git("rev-parse", "HEAD") != recovery:
+            raise ValueError("recovery checkout changed")
+        git("merge-base", "--is-ancestor", recovery, sha)
+        return "ready"
     git("merge", "--ff-only", "--quiet", sha)
     clean()
     if git("rev-parse", "HEAD") != sha:
@@ -96,7 +118,7 @@ def prepare(app, sha, previous):
 BUILD_UMASK = 0o022
 
 
-def publish(app, sha, folder, state, run_id, confirm):
+def publish(app, sha, folder, state, run_id, confirm, *, pending=None):
     root = Path(app["checkout"])
     env = dict(os.environ, **app.get("env", {}))
     for directory in app.get("build_dirs", []):
@@ -108,26 +130,64 @@ def publish(app, sha, folder, state, run_id, confirm):
     if app.get("mise"):
         subprocess.run(["mise", "install"], cwd=root, env=env, check=True, timeout=900,
                        umask=BUILD_UMASK)
-    # Tool installation may take minutes. Re-check the exact revision and all
-    # push runs immediately before handing credentials to the app.
-    if gate(app, sha) != "passed" or head(app["repo"]) != sha:
-        return "CI or main changed"
-    if (output("git", "branch", "--show-current", cwd=root) != "main"
-            or output("git", "rev-parse", "HEAD", cwd=root) != sha
-            or output("git", "status", "--porcelain", "--untracked-files=all", cwd=root)):
-        raise ValueError("checkout changed during setup")
-    confirm()
-    log = folder / f"{sha}-{run_id}.log"
-    with log.open("x") as stream:
-        # Publication can succeed even if a later verification fails. Never
-        # retry an interrupted or failed publisher without operator review.
-        save(state, {"sha": sha, "run_id": run_id, "result": "started"})
-        print(f'{app["repo"]} {sha} make beta -> {log}', flush=True)
-        result = subprocess.run(["make", "beta"], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                stdout=stream, stderr=subprocess.STDOUT, umask=BUILD_UMASK)
-    outcome = "success" if result.returncode == 0 else f"failed ({result.returncode})"
-    save(state, {"sha": sha, "run_id": run_id, "result": outcome})
-    return outcome
+    previous = json.loads(state.read_text())
+    commit = pending["commit"] if pending else sha
+    log = folder / f"{commit}-{run_id}.log"
+    # A distinct private file per attempt prevents a stale receipt from
+    # authorizing a retry. Older tools never write one and still fail closed.
+    for key in ("SHA", "RESULT", "RESUME"):
+        env.pop("MACOS_RELEASE_BETA_" + key, None)
+    with ExitStack() as stack:
+        stream = None
+        for delay in (0, 30, 120):
+            if delay:
+                time.sleep(delay)
+            if head(app["repo"]) != sha:
+                return "superseded"
+            if gate(app, sha) != "passed" or (commit != sha and gate(app, commit) != "passed"):
+                raise ValueError("CI changed")
+            if (output("git", "branch", "--show-current", cwd=root) != "main"
+                    or output("git", "rev-parse", "HEAD", cwd=root) != commit
+                    or output("git", "status", "--porcelain", "--untracked-files=all", cwd=root)):
+                raise ValueError("checkout changed during setup")
+            confirm(commit)
+            if stream is None:
+                stream = stack.enter_context(log.open("x"))
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                receipt = Path(tmp) / "outcome"
+                if app.get("recover_beta"):
+                    env.update(MACOS_RELEASE_BETA_SHA=commit, MACOS_RELEASE_BETA_RESULT=str(receipt))
+                    if pending:
+                        env["MACOS_RELEASE_BETA_RESUME"] = json.dumps(pending)
+                save(state, {"sha": commit, "run_id": run_id, "result": "started"})
+                print(f'{app["repo"]} {commit} make beta -> {log}', flush=True)
+                result = subprocess.run(["make", "beta"], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=stream, stderr=subprocess.STDOUT, umask=BUILD_UMASK)
+                if not receipt.exists():
+                    outcome = "success" if result.returncode == 0 else f"failed ({result.returncode})"
+                    save(state, {"sha": commit, "run_id": run_id, "result": outcome})
+                    return outcome
+                record = json.loads(receipt.read_text())
+            if record == {"result": "superseded"} and result.returncode == 0:
+                save(state, previous)
+                return "superseded"
+            if not result.returncode or not isinstance(record, dict) or record.get("result") != "retry":
+                raise ValueError("invalid beta outcome")
+            prepared = record["prepared"]
+            if prepared is not None and (prepared["commit"] != commit or
+                    not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*", prepared["version"])
+                    or type(prepared["build"]) is not int or prepared["build"] < 1):
+                raise ValueError("wrong prepared beta")
+            if pending and pending != prepared:
+                raise ValueError("recovery build changed")
+            pending = prepared
+            # Keep the last handled SHA. Even if GitHub remains unavailable,
+            # the next authorized request can resume without another build.
+            if pending:
+                save(state, dict(previous, prepared=pending))
+            else:
+                save(state, previous)
+    raise ValueError("GitHub retries exhausted. Recovery saved for the next request.")
 
 
 def authorize(app, run_id, attempt):
@@ -170,7 +230,7 @@ def handle(app, folder, ticket, report):
         return "Superseded by newer main"
     if mode == "verify":
         return f"Verified host, job and workflow for {sha}. Push CI: {gate(app, sha)}. No publication."
-    if mode == "workflow_run" and current["sha"] == sha:
+    if mode == "workflow_run" and current["sha"] == sha and not current.get("prepared"):
         return "Revision already handled"
     if current.get("run_id") == run_id or (folder / f"{sha}-{run_id}.log").exists():
         return "Run already handled"
@@ -182,6 +242,31 @@ def handle(app, folder, ticket, report):
         if mode == "workflow_run":
             return "No publication. Main CI has not passed all checks."
         raise ValueError("main CI has not passed: " + reason)
+
+    def confirm(commit):
+        if authorize(app, run_id, attempt) != (sha, mode):
+            raise ValueError("run changed during release preparation")
+        report("Running make beta on the signing host for " + commit)
+
+    pending = current.pop("prepared", None)
+    if pending:
+        if not app.get("recover_beta"):
+            raise ValueError("recovery support required")
+        old = pending["commit"]
+        if prepare(app, sha, current["sha"], recovery=old) == "superseded":
+            return "Superseded during recovery"
+        status = publish(app, sha, folder, state, run_id, confirm, pending=pending)
+        if status == "success":
+            if old == sha:
+                return f"Completed prepared beta for {sha}"
+            current["sha"] = old
+        elif status == "superseded":
+            if head(app["repo"]) != sha:
+                return "Superseded by newer main"
+            save(state, current)
+        else:
+            raise ValueError(status)
+
     status = prepare(app, sha, current["sha"])
     if status == "release metadata" and mode == "workflow_run":
         save(state, {"sha": sha, "result": status})
@@ -189,12 +274,9 @@ def handle(app, folder, ticket, report):
     if status == "superseded":
         return "Superseded during fetch"
 
-    def confirm():
-        if authorize(app, run_id, attempt) != (sha, mode):
-            raise ValueError("run changed during release preparation")
-        report("Running make beta on the signing host for " + sha)
-
     status = publish(app, sha, folder, state, run_id, confirm)
+    if status == "superseded":
+        return "Superseded by newer main before publication"
     if status != "success":
         raise ValueError(status)
     return f"make beta succeeded for {sha}"

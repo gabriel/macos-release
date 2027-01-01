@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 from apple import Signing, keychain
 import github_release as github
+import beta_attempt as beta
 from project import require, run, sha256
 import promotion
 from storage import check_website, fetch_feed, publish_update
@@ -101,6 +102,9 @@ class RollingRelease(Signing):
                 shutil.copyfile(FEED, feed)
             self.generate_feed(channel, build, feed, UPDATES)
             check_item(feed, archive, self.project, channel, version, build)
+            # Leave the previous rolling feed untouched on timeout or supersession.
+            if channel == "beta":
+                beta.check_rolling_tip()
             feed.replace(FEED)
         print(f"Prepared {channel} appcast in {FEED}.")
 
@@ -168,7 +172,7 @@ class RollingRelease(Signing):
                         enclosure.get(NS + "edSignature") == signature,
                         "The live build conflicts with the prepared update.")
 
-    def publish(self, channel, *, reuse=False):
+    def publish(self, channel, *, reuse=False, access_checked=False):
         project = self.project
         version, build = staged(project.app, channel)
         image = UPDATES / f"{project.name}-{version}.dmg"
@@ -177,18 +181,28 @@ class RollingRelease(Signing):
                 "Release URL must match the Worker custom domain.")
         signature = check_item(FEED, image, project, channel, version, build)
         if channel != "staging":
-            github.retry_github(github.check_access, project.repo)
+            if not access_checked:
+                github.retry_github(github.check_access, project.repo)
             installers, commit = self.github_assets(channel, version, build, image)
         self.verify_signature(image, signature)
         run("hdiutil", "verify", "-quiet", image)
         run("xcrun", "stapler", "validate", image)
         run("codesign", "--verify", "--deep", "--strict", project.app)
-        check_website(project)
+        pending = beta.resume() if channel == "beta" else None
         with tempfile.TemporaryDirectory() as tmp:
-            publish_update(project, image, FEED, Path(tmp), reuse=reuse,
-                           guard=lambda path: self.guard_feed(path, version, build, channel, signature))
+            if pending:
+                require(pending == dict(commit=commit, version=version, build=int(build)),
+                        "Prepared build changed during recovery.")
+                live = Path(tmp) / "live.xml"
+                fetch_feed(project, live)
+                require(live.is_file() and sha256(live) == sha256(FEED), "Published appcast changed during recovery.")
+            else:
+                check_website(project)
+                publish_update(project, image, FEED, Path(tmp), reuse=reuse,
+                               guard=lambda path: self.guard_feed(path, version, build, channel, signature))
         if channel != "staging":
-            self.publish_github(channel, version, build, image, installers, commit)
+            with beta.publishing(commit, version, build):
+                self.publish_github(channel, version, build, image, installers, commit)
         print(f"Published {project.name} {version} ({build}) {channel} update.")
 
     def start(self, channel):
@@ -225,4 +239,4 @@ class RollingRelease(Signing):
             image = self.archive("webkit" if edition == "release" else edition)
             self.notarize(image, image, image.with_suffix(".notary.json"))
         self.prepare(channel)
-        self.publish(channel)
+        self.publish(channel, access_checked=True)

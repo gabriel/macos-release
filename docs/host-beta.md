@@ -12,7 +12,7 @@ a request. The host requires at least one configured push workflow and every
 push run on the current SHA to have succeeded, including for manual publication.
 No matching push check means no publication. An automatic request that arrives
 early skips publication and lets the last successful completion try again.
-Newer main commits supersede waiting work. Publishers already started finish.
+Newer main commits supersede waiting work. See Recovery for requests already in progress.
 
 ## Trust boundary
 
@@ -106,8 +106,28 @@ live CI without publishing, then verify the manual workflow on each repo.
 
 ## Recovery
 
-Inspect the publisher log, `OWNER/REPO/state.json` and
-`OWNER/REPO/SHA-RUN_ID.log`. An interrupted or failed publisher pauses that
+Install the updated standalone `host_beta.py` while the publisher is idle and
+set `"recover_beta": true` in the Fritz and Hancho app entries in `config.json`.
+Each project must also pin the recovery-aware CLI. Older tools retain the
+normal pause on failure. Keep the host checkout and its ignored artifacts
+intact between requests.
+
+The CLI rechecks main after notarization. A newer tip before publication
+leaves the build reserved and the previous handled SHA unchanged. The next
+green push can publish normally. GitHub timeouts get short retries, then
+the host retries after 30 and 120 seconds with fresh authorization and CI
+checks. The CLI reports safe outcomes through a private per-attempt file.
+The host never treats log text as evidence of publication.
+
+If retries run out, the request fails but the next authorized request can
+proceed. A `prepared` entry means it must first reconcile that exact commit,
+version and build on the original checkout. Fritz verifies the live feed
+before resuming GitHub uploads. Hancho checks for a draft or tag before
+finishing an older build. Both verify existing assets before uploading
+missing ones. Verification-only requests never resume work.
+
+For other failures inspect the publisher log, `OWNER/REPO/state.json` and
+`OWNER/REPO/SHA-RUN_ID.log`. An interruption or ambiguous failure pauses that
 app. Check the actual feed, tags, reserved versions and existing artifacts.
 Finish partial publication with the app's documented recovery commands.
 While idle, mark the SHA as `success` only after verifying publication. For

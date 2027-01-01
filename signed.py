@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 from apple import Signing
 import github_release as github
+import beta_attempt as beta
 from project import output, require, run, sha256
 from storage import check_website, fetch_feed, publish_update
 from versions import parse_version, build_number, next_prerelease
@@ -24,8 +25,7 @@ RELEASES = Path("dist/releases")
 def release_commit():
     require(not output("git", "status", "--porcelain"), "Start with a clean checkout.")
     commit = output("git", "rev-parse", "HEAD")
-    require(output("git", "ls-remote", "origin", "refs/heads/main").split()[:1] == [commit],
-            "Release the merged origin/main commit.")
+    beta.check_tip(commit, github.remote_ref("refs/heads/main"))
     return commit
 
 
@@ -67,14 +67,14 @@ class SignedRelease(Signing):
         return next_prerelease(base, "beta", versions, False), build + 1
 
     def check_github(self, published, version):
-        require(output("gh", "api", f"repos/{self.project.repo}", "--jq", ".permissions.push") == "true",
-                f"GitHub publication requires write access to {self.project.repo}.")
-        tags = output("gh", "api", "--paginate", f"repos/{self.project.repo}/releases?per_page=100", "--jq", ".[].tag_name")
+        github.retry_github(github.check_access, self.project.repo)
+        tags = github.retry_github(github.gh, "api", "--paginate",
+                                   f"repos/{self.project.repo}/releases?per_page=100", "--jq", ".[].tag_name")
         known = {"v" + entry[0] for entry in published.values()}
         for tag in tags.splitlines():
             # Existing releases have no build metadata outside the feed.
             require(tag in known, f"GitHub {tag} is missing from the feed. Finish or reconcile it before publishing.")
-        require(not output("git", "ls-remote", "origin", f"refs/tags/v{version}"),
+        require(not github.remote_ref(f"refs/tags/v{version}"),
                 f"GitHub tag v{version} is already reserved.")
 
     def beta_notes(self, version, build, commit, published):
@@ -157,7 +157,7 @@ class SignedRelease(Signing):
         self.check_feed_unchanged(previous, work / "current.xml")
         github.retry_github(github.publish, self.project, channel, version, commit,
                             [image, directory / "SHA256SUMS.txt"], notes)
-        require(output("git", "ls-remote", "origin", f"refs/tags/v{version}").split()[:1] == [commit],
+        require(github.remote_ref(f"refs/tags/v{version}") == commit,
                 "GitHub tag does not match this commit.")
         publish_update(self.project, image, directory / "appcast.xml", work,
                        guard=lambda current: self.check_feed_unchanged(previous, current),
@@ -175,7 +175,21 @@ class SignedRelease(Signing):
             require(args.action in (channel, "publish"), "Version and task must use the same channel.")
         require(args.action in ("beta", "publish", "release"), "Invalid signed release action.")
         require(output("uname", "-m") == "arm64", "Prepare on Apple silicon.")
-        commit = release_commit()
+        pending = beta.resume() if automatic else None
+        finish_existing = False
+        if pending:
+            # A draft or tag may already exist. Finish the original signed
+            # installer from the locked checkout before advancing to a new tip.
+            commit = pending["commit"]
+            require(not output("git", "status", "--porcelain") and output("git", "rev-parse", "HEAD") == commit,
+                    "Recovery checkout changed.")
+            tag = "v" + pending["version"]
+            finish_existing = bool(github.retry_github(github.find_release, self.project.repo, tag)
+                                   or github.remote_ref("refs/tags/" + tag))
+            args.action, args.version, args.build = "publish", pending["version"], pending["build"]
+            automatic = False
+        else:
+            commit = release_commit()
         if automatic:
             run(*self.project.setup)
         if args.action == "publish":
@@ -183,9 +197,9 @@ class SignedRelease(Signing):
         else:
             self.check_credentials()
         with tempfile.TemporaryDirectory() as tmp:
-            self.release(args, automatic, commit, Path(tmp) / "previous.xml")
+            self.release(args, automatic, commit, Path(tmp) / "previous.xml", finish_existing=finish_existing)
 
-    def release(self, args, automatic, commit, previous):
+    def release(self, args, automatic, commit, previous, *, finish_existing=False):
         old = self.current_feed(previous)
         version, build = args.version, args.build
         if automatic:
@@ -234,5 +248,10 @@ class SignedRelease(Signing):
         if args.action == "publish":
             check_website(self.project)
         if automatic or args.action == "publish":
-            require(release_commit() == commit, "Checkout changed during preparation.")
-            self.publish(directory, image, notes, version, channel, commit, previous)
+            with beta.publishing(commit, version, build):
+                if finish_existing:
+                    require(not output("git", "status", "--porcelain") and output("git", "rev-parse", "HEAD") == commit,
+                            "Recovery checkout changed.")
+                else:
+                    require(release_commit() == commit, "Checkout changed during preparation.")
+                self.publish(directory, image, notes, version, channel, commit, previous)

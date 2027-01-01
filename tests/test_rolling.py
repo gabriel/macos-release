@@ -1,6 +1,8 @@
 from contextlib import ExitStack, chdir
 from dataclasses import replace
 import json
+import beta_attempt as beta
+import github_release as github
 import os
 from pathlib import Path
 import plistlib
@@ -155,3 +157,23 @@ class RollingTests(unittest.TestCase):
                 "Example-1.0.1-beta.1.dmg", "Example-Beta-1.0.1-beta.1.dmg", "SHA256SUMS.txt",
                 "Example-1.0.1-beta.1.source.json",
             ])
+
+            with patch.dict(os.environ, MACOS_RELEASE_BETA_SHA="a" * 40, MACOS_RELEASE_BETA_RESULT="result"):
+                original = FEED.read_bytes()
+                with patch("beta_attempt.output", side_effect=["", "a" * 40]), \
+                        patch("github_release.remote_ref", return_value="b" * 40), beta.hosted():
+                    self.release.prepare("beta")
+                self.assertEqual(json.loads(Path("result").read_text()), {"result": "superseded"})
+                self.assertEqual(FEED.read_bytes(), original)
+                published.side_effect = github.GitHubUnavailable("timeout")
+                with patch("github_release.time.sleep"), self.assertRaises(github.GitHubUnavailable), beta.hosted():
+                    self.release.publish("beta")
+                receipt = json.loads(Path("result").read_text())
+                os.environ["MACOS_RELEASE_BETA_RESUME"] = json.dumps(receipt["prepared"])
+                published.side_effect = None
+                with self.assertRaisesRegex(SystemExit, "appcast changed"):
+                    self.release.publish("beta")
+                self.published.write_bytes(FEED.read_bytes())
+                self.release.publish("beta")
+                self.assertEqual(stored.call_count, 2)  # No R2 writes during either recovery.
+                self.assertEqual(builds, ["release", "beta"])

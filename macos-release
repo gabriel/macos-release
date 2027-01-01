@@ -15,6 +15,7 @@ from debug import debug_identity
 import debug_app
 import runner_ci
 import github_release as github
+import beta_attempt as beta
 from project import Project, require
 from rolling import RollingRelease
 from signed import SignedRelease
@@ -60,6 +61,15 @@ def main():
         return
     if args.action == "check-github":
         return github.retry_github(github.check_access, project.repo)
+    if args.action == "beta" and args.version is None and args.build is None and beta.expected():
+        with beta.hosted():
+            if project.workflow == "signed":
+                return SignedRelease(project).execute(args)
+            workflow = RollingRelease(project)
+            if beta.resume():
+                return workflow.publish("beta")
+            return workflow.start("beta")
+        return
     if project.workflow == "signed":
         require(args.action in ("beta", "release", "publish", "check-release-credentials"),
                 "Use beta, release or publish with the signed feed workflow.")
